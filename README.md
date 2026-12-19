@@ -1,10 +1,9 @@
 # Crystal Image Viewer
 
-> Companion single-file tool: [`sfrm_flatmap/`](sfrm_flatmap/README.md) re-projects
-> swung-out Bruker frames onto a flat, beam-centred detector (numpy only,
-> standalone; `python sfrm_flatmap.py selftest`).  The companion projection
-> app (flat virtual screen, flux rescaling, peak integration) lives in its
-> own folder and gets its own repository.
+> Companion single-file tool: [sfrm_flatmap](https://github.com/longzheng26/sfrm_flatmap)
+> re-projects swung-out Bruker frames onto a flat, beam-centred detector
+> (numpy only, standalone; `python sfrm_flatmap.py selftest`) - it lives in
+> its own repository.
 
 A **self-contained** desktop app (Windows + Linux) that directly visualises
 protein X-ray crystallography detector images, displays **detector
