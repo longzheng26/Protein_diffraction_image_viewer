@@ -398,12 +398,24 @@ def _check_mar345(tmp: str):
     return out
 
 
+def _brace_header(items: dict, header_bytes: int) -> bytes:
+    """Synthetic brace-delimited SMV header like real ADSC files."""
+    lines = ["{", f"HEADER_BYTES=  {header_bytes};"]
+    for k, v in items.items():
+        lines.append(f"{k}={v};")
+    lines.append("}")
+    text = "\n".join(lines)
+    return text.encode("ascii").ljust(header_bytes, b" ")
+
+
 def _check_adsc(tmp: str):
     from .readers import adsc
 
     out = []
     rows, cols = 48, 64
     img = np.arange(rows * cols, dtype=np.int64).reshape(rows, cols) % 60000
+
+    # --- legacy space-separated header (old behaviour) --------------------
     items = {
         "HEADER_DIMS": "2",
         "SIZE1": str(cols), "SIZE2": str(rows),
@@ -427,12 +439,78 @@ def _check_adsc(tmp: str):
 
     arr, meta = adsc.load_adsc_smv(path)
     ok = np.array_equal(arr, img)
-    out.append(CheckResult("ADSC SMV round trip (header + u16 pixels)", ok))
+    out.append(CheckResult("ADSC SMV round trip (legacy header + u16 pixels)", ok))
     ok2 = (_close(meta["wavelength"], 1.5418) and _close(meta["pixel_size_mm"], 0.1)
            and _close(meta["omega_deg"], 12.5) and _close(meta["scan_osc"], 1.0)
            and _close(meta["beam_col_px"], 31.5) and _close(meta["beam_row_px"], 23.25)
            and _close(meta["distance_mm"], 123.4))
     out.append(CheckResult("ADSC SMV parameter extraction", ok2, str({k: meta.get(k) for k in ('wavelength','pixel_size_mm','omega_deg','scan_osc','beam_col_px','beam_row_px','distance_mm')})))
+
+    # --- brace/semicolon SMV header, as real ADSC files write it ----------
+    # (verified against a 2002 Quantum .img and dxtbx: big endian, u2,
+    #  TYPE=unsigned_short, BEAM_CENTER_X/Y, TWOTHETA, TIME, AXIS)
+    base_items = {
+        "DIM": "2",
+        "TYPE": "unsigned_short",
+        "BYTE_ORDER": "big_endian",
+        "BIN": "none",
+        "ADC": "fast",
+        "DETECTOR_SN": "423",
+        "BEAM_CENTER_X": "99.30",
+        "BEAM_CENTER_Y": "94.70",
+        "TIME": "30.0",
+        "TWOTHETA": "-0.009",
+        "DISTANCE": "250.0",
+        "OSC_RANGE": "1.000",
+        "PHI": "0.000",
+        "OSC_START": "0.000",
+        "AXIS": "phi",
+        "PIXEL_SIZE": "0.081600",
+        "WAVELENGTH": "1.0000",
+        "SIZE1": str(cols), "SIZE2": str(rows),
+    }
+    for endian, order in (("big_endian", ">"), ("little_endian", "<")):
+        it = dict(base_items)
+        it["BYTE_ORDER"] = endian
+        hb = 1024
+        hdr = _brace_header(it, hb)
+        p = os.path.join(tmp, f"synthetic_{endian}.img")
+        with open(p, "wb") as fh:
+            fh.write(hdr)
+            fh.write(np.ascontiguousarray(img.astype(order + "u2")).tobytes())
+        arr_e, meta_e = adsc.load_adsc_smv(p)
+        ok_e = np.array_equal(arr_e, img)
+        ok_m = (_close(meta_e["pixel_size_mm"], 0.0816)
+                and _close(meta_e["distance_mm"], 250.0)
+                and _close(meta_e["wavelength"], 1.0)
+                and _close(meta_e["two_theta_deg"], -0.009)
+                and _close(meta_e["exposure_time"], 30.0)
+                and meta_e["scan_axis"] == "phi"
+                and _close(meta_e["beam_col_px"], 94.70)
+                and _close(meta_e["beam_row_px"], 99.30))
+        out.append(CheckResult(
+            f"ADSC brace SMV {endian}: pixels + TWOTHETA/TIME/AXIS/beam aliases",
+            ok_e and ok_m, f"pixels_ok={ok_e} meta_ok={ok_m}"))
+
+    # the two endiannesses must decode to the same image
+    a1, _ = adsc.load_adsc_smv(os.path.join(tmp, "synthetic_big_endian.img"))
+    a2, _ = adsc.load_adsc_smv(os.path.join(tmp, "synthetic_little_endian.img"))
+    out.append(CheckResult("ADSC endianness is read from BYTE_ORDER, not assumed",
+                           np.array_equal(a1, a2)))
+
+    # signed_short little endian variant
+    it = dict(base_items)
+    it["TYPE"] = "signed_short"
+    it["BYTE_ORDER"] = "little_endian"
+    hb = 512
+    hdr = _brace_header(it, hb)
+    p = os.path.join(tmp, "synthetic_signed.img")
+    with open(p, "wb") as fh:
+        fh.write(hdr)
+        fh.write(np.ascontiguousarray(img.astype("<i2")).tobytes())
+    arr_s, meta_s = adsc.load_adsc_smv(p)
+    out.append(CheckResult("ADSC TYPE=signed_short decodes as i2",
+                           np.array_equal(arr_s, img)))
     return out
 
 

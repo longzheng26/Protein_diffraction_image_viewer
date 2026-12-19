@@ -42,6 +42,8 @@ def _sniff(path: str) -> str:
         return "unknown"
     if head.lstrip().startswith(b"FORMAT") and b":" in head[:24]:
         return "sfrm"
+    if head.lstrip().startswith(b"{") and b"HEADER_BYTES" in head[:64]:
+        return "adsc"  # brace-delimited ADSC SMV/IMG header
     if head.startswith(b"###CBF") or head.startswith(b"#IBIR"):
         return "cbf"
     if head[:8] == b"\x89HDF\r\n\x1a\n":

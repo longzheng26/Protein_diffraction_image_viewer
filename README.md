@@ -55,7 +55,7 @@ include tkinter; on Linux you may need `sudo apt install python3-tk python3-venv
 | **CBF / imgCIF** | Pilatus, Eiger, DLS, APS … | MIME binary sections incl. `x-CBF_BYTE_OFFSET` delta compression (bit-exact port of dxtbx's `compression.cc`), `_pdbx_binary` octet strings (`u`/`r` codes, base64 `packed:`), PILATUS comment headers, `_diffrn_scan_axis` / wavelength / distance CIF loops |
 | **HDF5** | Eiger, Pilatus-in-h5, ADSC, NXmx | image stack frame selection + automatic parameter harvest (`detector_distance`, `x/y_pixel_size`, `beam_center_x/y`, `wavelength` or energy→λ, exposure, φ/ω/κ …) |
 | **MAR345 / MAR** | mar345 image plate | 16-word header (byte-order marker 1234), keyword block (CENTER X/Y, WAVELENGTH, DISTANCE, OMEGA/PHI START/END/OSC, CHI, TWOTHETA, TIME …), high-intensity records, uncompressed pixels. *Compressed `.pck`/SPIRAL codecs are legacy and not bundled — their header parameters are still shown.* |
-| **ADSC SMV / `.img`** | ADSC Quantum | 512-byte KEY=value header (SIZE1/2, BEAMXY, WAVELENGTH, PIXEL_SIZE, DET2THETA, OSC_START/RANGE, TYPE, GAIN, DISTANCE …) and u8/i16/u16/i32/f32 pixels |
+| **ADSC SMV / `.img`** | ADSC Quantum | brace-delimited `HEADER_BYTES` header of `KEY=value;` lines (and the legacy space-separated block): SIZE1/2, BEAMXY / BEAM_CENTER_X/Y, WAVELENGTH, PIXEL_SIZE, DET2THETA/TWOTHETA, OSC_START/RANGE, TYPE (incl. `unsigned_short` …), **BYTE_ORDER** (big- *and* little-endian), GAIN, DISTANCE, TIME/EXPOSURE, AXIS; u8/i16/u16/i32/f32 pixels. Verified bit-exact against dxtbx on a real 2002 Quantum file |
 | **TIFF** | all | 8/16/32-bit, LZW etc. via `tifffile` |
 | **PNG / JPEG / BMP** | previews | via Pillow |
 
@@ -128,7 +128,7 @@ All conventions follow the validated reference scripts:
 ### Verification
 
 `./run.sh --selftest` (or *Tools → Run full maths suite* in the GUI, or
-`python selftest.py`) runs 27 checks, including independent re-derivations:
+`python selftest.py`) runs 31 checks, including independent re-derivations:
 
 * `D·tan(2θ)` shift vs **numerical ray/plane intersection** with the tilted panel;
 * `D/cos(2θ)` vs `sqrt(D² + shift²)`;
@@ -141,7 +141,10 @@ All conventions follow the validated reference scripts:
   `d` equals the metric-tensor `d` (≈120 observations on a random cell);
 * SFRM round trips: plain, **baseline + underflow + 4-byte overflow with
   header checksums**, FORMAT 86; DETTYPE pixel-size spellings; CCDPAR gain;
-* MAR345 header + high-intensity round trip; ADSC SMV round trip;
+* MAR345 header + high-intensity round trip;
+* ADSC SMV: legacy space-separated header, brace-delimited `HEADER_BYTES`
+  header in both endiannesses, `TYPE`/`TWOTHETA`/`TIME`/`AXIS` aliases and
+  the dxtbx Mosflm beam mapping;
 * CBF delta-codec round trip + synthetic MIME CBF file round trip;
 * HDF5 and 16-bit TIFF round trips;
 * **resolution field**: the vectorised `d` map equals the per-pixel

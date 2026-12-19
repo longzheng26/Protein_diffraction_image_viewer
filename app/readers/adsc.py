@@ -10,10 +10,26 @@ Data follows the header as a flat array; the element type comes from the
 ``TYPE`` item ("unsigned short integer", "signed short integer", "signed
 8-bit integer", "unsigned 8-bit integer", "signed 32-bit integer", float).
 
+Header layout
+-------------
+Real ADSC ``.img``/``.smv`` files (verified against a 2002 Quantum file and
+against dxtbx/iotbx) start with::
+
+    {\nHEADER_BYTES=  512;\nDIM=2;\nTYPE=unsigned_short;\n...
+
+i.e. a brace-delimited block of ``KEY=value;`` lines (values may contain
+spaces; ``HEADER_BYTES`` gives the exact header length).  Older/odd writers
+sometimes emit a space-separated KEY=value block without the braces; both are
+handled.  ``TYPE`` appears as ``unsigned_short`` / ``signed_short`` /
+``unsigned_byte`` ... (underscores), and ``BYTE_ORDER`` as ``big_endian`` /
+``little_endian`` -- a big-endian file read as little-endian gives a
+byte-swapped image, so this is parsed, never assumed.
+
 Note on conventions: dxtbx maps SMV beam coordinates through the Mosflm
-frame (``beam_centre = (BEAM_CENTER_Y, BEAM_CENTER_X)`` with fast axis +x).
-This viewer displays the raw header values as (col, row) = (X, Y) and marks
-the Mosflm-frame mapping in the notes, exactly as the header states them.
+frame (``beam_centre = (BEAM_CENTER_Y, BEAM_CENTER_X)`` with fast axis +x,
+i.e. columns = BEAM_CENTER_Y); this viewer follows that mapping and says so
+in the notes.  Image shape is ``(SIZE2, SIZE1)`` = (rows, cols), matching
+dxtbx's ``image_size = (SIZE1, SIZE2)`` as (width, height).
 """
 
 from __future__ import annotations
@@ -29,44 +45,104 @@ __all__ = ["is_adsc_smv", "load_adsc_smv"]
 # not mistaken for a header item.
 _KEY_RE = re.compile(rb"[A-Z][A-Z0-9_]{1,}=")
 
-_TYPE_MAP = {
-    "unsigned short integer": "<u2",
+# ----------------------------------------------------------------------
+# header parsing
+# ----------------------------------------------------------------------
+
+# TYPE spellings seen in the wild, normalised: lower-case, '_'/'-' -> ' ',
+# redundant words dropped.
+_TYPE_ALIASES = {
     "unsigned short": "<u2",
-    "unsigned 16-bit integer": "<u2",
-    "signed short integer": "<i2",
-    "signed 16-bit integer": "<i2",
-    "signed 8-bit integer": "<i1",
-    "unsigned 8-bit integer": "<u1",
-    "signed 32-bit integer": "<i4",
-    "unsigned 32-bit integer": "<u4",
-    "single precision floating-point": "<f4",
+    "unsigned 16 bit": "<u2",
+    "unsigned int16": "<u2",
+    "signed short": "<i2",
+    "signed 16 bit": "<i2",
+    "int16": "<i2",
+    "unsigned byte": "<u1",
+    "unsigned 8 bit": "<u1",
+    "uint8": "<u1",
+    "signed byte": "<i1",
+    "signed 8 bit": "<i1",
+    "int8": "<i1",
+    "unsigned int": "<u4",
+    "unsigned 32 bit": "<u4",
+    "uint32": "<u4",
+    "signed int": "<i4",
+    "signed 32 bit": "<i4",
+    "int32": "<i4",
     "single precision floating point": "<f4",
-    "real*4": "<f4",
     "float": "<f4",
-    "double precision floating-point": "<f8",
+    "real 4": "<f4",
+    "double precision floating point": "<f8",
+    "double": "<f8",
+    "real 8": "<f8",
 }
 
 
+def _norm_type(name: str) -> str:
+    s = re.sub(r"[_\-]+", " ", str(name).strip().lower())
+    s = re.sub(r"\s+", " ", s)
+    return s.replace(" integer", "").replace(" precision", "")
+
+
+def _dtype_for(name: str) -> str | None:
+    s = _norm_type(name)
+    if s in _TYPE_ALIASES:
+        return _TYPE_ALIASES[s]
+    words = set(s.split())
+    if "short" in words or "16" in s:
+        return "<i2" if "signed" in words else "<u2"
+    if "byte" in words or "8" in s:
+        return "<i1" if "signed" in words else "<u1"
+    if "float" in words or "real" in words:
+        return "<f8" if "double" in words else "<f4"
+    if "int" in words or "32" in s:
+        return "<i4" if "signed" in words else "<u4"
+    return None
+
+
+def _clean_value(val: str) -> str:
+    return val.strip().strip(";").strip().strip(",").strip()
+
+
 def _parse_smv_header(blob: bytes) -> dict:
-    """Parse KEY=value pairs from a header blob (latin-1 safe)."""
+    """Parse a brace/semicolon SMV header, else a space-separated block."""
     out: dict = {}
-    positions = [(m.start(), m.end(), m.group()[:-1].decode("ascii")) for m in _KEY_RE.finditer(blob)]
+    text = blob.decode("latin-1")
+    if text.lstrip().startswith("{"):
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line == "}" or line.startswith("{"):
+                continue
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            out.setdefault(key.strip(), _clean_value(val))
+        return out
+    # legacy: KEY=value tokens anywhere in the block; values run to the next
+    # token (keys are >= 2 chars so BEAMXY's inner "X="/"Y=" are not keys)
+    positions = [(m.start(), m.end(), m.group()[:-1].decode("ascii"))
+                 for m in _KEY_RE.finditer(blob)]
     for i, (start, vstart, key) in enumerate(positions):
         end = positions[i + 1][0] if i + 1 < len(positions) else len(blob)
-        val = blob[vstart:end].decode("latin-1").strip().strip(",").strip()
-        out.setdefault(key, val)
+        out.setdefault(key, _clean_value(blob[vstart:end].decode("latin-1")))
     return out
 
 
 def is_adsc_smv(path) -> bool:
     try:
         with open(path, "rb") as fh:
-            blob = fh.read(1024)
-        if b"SIZE1=" in blob and b"SIZE2=" in blob:
+            head = fh.read(64)
+        if head.lstrip().startswith(b"{") and b"HEADER_BYTES" in head:
             return True
-        return b"SIZE1=" in blob[:2048] and (b"OSC_START" in blob or b"BEAMXY" in blob)
+        return b"SIZE1=" in head or b"SIZE2=" in head
     except OSError:
         return False
+
+
+# ----------------------------------------------------------------------
+# loader
+# ----------------------------------------------------------------------
 
 
 def load_adsc_smv(path, index: int = 0):
@@ -74,96 +150,110 @@ def load_adsc_smv(path, index: int = 0):
     with open(path, "rb") as fh:
         raw = fh.read()
 
-    hdr = None
-    data_off = None
-    for off in (512, 1024, 2048, 4096):
+    meta: dict = {"format_name": "ADSC SMV/IMG", "notes": []}
+
+    # --- header: prefer the declared HEADER_BYTES, else probe offsets ------
+    hdr, data_off = None, None
+    probe = _parse_smv_header(raw[:min(len(raw), 65536)])
+    declared = probe.get("HEADER_BYTES")
+    candidates = []
+    if declared:
+        try:
+            candidates.append(int(float(declared)))
+        except ValueError:
+            pass
+    candidates += [512, 1024, 2048, 4096, 8192, 16384]
+    for off in candidates:
+        if off > len(raw):
+            continue
         cand = _parse_smv_header(raw[:off])
         if "SIZE1" in cand and "SIZE2" in cand:
             hdr, data_off = cand, off
             break
     if hdr is None:
         raise ValueError(f"{path}: no ADSC SMV header (SIZE1/SIZE2) found")
+    meta["header"] = hdr
 
-    meta: dict = {"format_name": "ADSC SMV", "header": hdr}
+    def _f(key, *aliases, default=None):
+        for k in (key,) + aliases:
+            try:
+                return float(hdr[k])
+            except (KeyError, ValueError):
+                continue
+        return default
 
-    def _f(key, default=None):
-        try:
-            return float(hdr[key])
-        except (KeyError, ValueError):
-            return default
-
-    size1 = int(_f("SIZE1", 0))
-    size2 = int(_f("SIZE2", 0))
+    size1 = int(_f("SIZE1", default=0))
+    size2 = int(_f("SIZE2", default=0))
     if size1 <= 0 or size2 <= 0:
         raise ValueError(f"{path}: bad SIZE1/SIZE2 in SMV header")
 
-    type_name = hdr.get("TYPE", "unsigned short integer").strip().lower()
-    dt = np.dtype(_TYPE_MAP.get(type_name, "<u2"))
-    if type_name not in _TYPE_MAP:
-        meta["notes"] = [f"unknown TYPE {type_name!r}; assumed unsigned 16-bit"]
-
-    big_endian = hdr.get("BYTE_ORDER", "").lower() == "big_endian"
-    if big_endian:
+    type_name = hdr.get("TYPE", "")
+    code = _dtype_for(type_name)
+    dt = np.dtype(code or "<u2")
+    if code is None:
+        meta["notes"].append(
+            f"unknown TYPE {type_name!r}; assumed unsigned 16-bit"
+        )
+    if str(hdr.get("BYTE_ORDER", "")).lower().startswith("big"):
         dt = dt.newbyteorder(">")
+        meta["notes"].append("byte order: big endian (from BYTE_ORDER)")
 
     npix = size1 * size2
     need = npix * dt.itemsize
     data = raw[data_off : data_off + need]
     if len(data) < need:
-        # some writers pad the header; try the next candidate offsets
-        for off in (512, 1024, 2048, 4096, 8192):
+        for off in candidates:
             data = raw[off : off + need]
             if len(data) >= need:
                 data_off = off
                 break
     if len(data) < need:
-        meta["notes"] = meta.get("notes", []) + [
-            f"truncated data ({len(data)} of {need} bytes)"
-        ]
+        meta["notes"].append(f"truncated data ({len(data)} of {need} bytes)")
         data = data + b"\0" * (need - len(data))
 
     arr = np.frombuffer(data[:need], dtype=dt).astype(np.int64)
-    # SMV stores SIZE1 along the fast axis; dxtbx images are (rows, cols)
-    # with cols = SIZE1 ... actually dxtbx uses image_size=(SIZE1, SIZE2)
-    # as (width, height): shape = (SIZE2, SIZE1).
+    # dxtbx: image_size = (SIZE1, SIZE2) as (width, height) -> (rows, cols)
     arr = arr.reshape(size2, size1)
 
     meta.update(
         nrows=size2,
         ncols=size1,
-        detector=hdr.get("DETENA", hdr.get("DETSIZE", "ADSC CCD")),
+        detector=hdr.get("DETECTOR_SN",
+                         hdr.get("DETENA", hdr.get("DETSIZE", "ADSC CCD"))),
         pixel_size_mm=_f("PIXEL_SIZE"),
         wavelength=_f("WAVELENGTH"),
-        two_theta_deg=_f("DET2THETA"),
+        two_theta_deg=_f("DET2THETA", "TWOTHETA"),
         omega_deg=_f("OSC_START"),
         scan_osc=_f("OSC_RANGE"),
-        exposure_time=_f("EXPOSURE_TIME"),
+        exposure_time=_f("EXPOSURE_TIME", "TIME", "EXPOSURE"),
         gain_adu=_f("GAIN"),
-        frame_number=int(_f("FRAME_NUMBER", 0)),
-        date=hdr.get("DATETIME"),
+        distance_mm=_f("DISTANCE"),
+        phi_deg=_f("PHI"),
+        scan_axis=hdr.get("AXIS"),
+        frame_number=int(_f("FRAME_NUMBER", default=0)),
+        date=hdr.get("DATETIME", hdr.get("DATE")),
+        detector_sn=hdr.get("DETECTOR_SN"),
     )
 
-    # beam centre: BEAMXY "X=..., Y=..." or BEAM_CENTER_X/Y (mosflm frame)
+    # beam centre: BEAMXY "X=.., Y=.." first, else the Mosflm-frame pair
+    # (dxtbx: fast/col = BEAM_CENTER_Y, slow/row = BEAM_CENTER_X)
     bx = by = None
-    bxym = re.search(r"X\s*=\s*([-0-9.eE+]+)\s*,?\s*Y\s*=\s*([-0-9.eE+]+)", hdr.get("BEAMXY", ""))
-    if bxym:
-        bx, by = float(bxym.group(1)), float(bxym.group(2))
-    else:
-        bx, by = _f("BEAM_CENTER_X"), _f("BEAM_CENTER_Y")
-        if bx is not None and by is not None:
-            # mosflm frame: dxtbx maps (beam_y -> fast, beam_x -> slow)
-            bx, by = by, bx
+    m = re.search(r"X\s*=\s*([-0-9.eE+]+)\s*,?\s*Y\s*=\s*([-0-9.eE+]+)",
+                  hdr.get("BEAMXY", ""))
+    if m:
+        bx, by = float(m.group(1)), float(m.group(2))
+        meta["notes"].append("beam from BEAMXY shown as col=X, row=Y")
+    elif hdr.get("BEAM_CENTER_X") is not None and hdr.get("BEAM_CENTER_Y") is not None:
+        bx, by = _f("BEAM_CENTER_Y"), _f("BEAM_CENTER_X")
+        meta["notes"].append(
+            "beam from BEAM_CENTER_X/Y via the dxtbx Mosflm mapping "
+            "(col = BEAM_CENTER_Y, row = BEAM_CENTER_X)"
+        )
     if bx is not None:
         meta["beam_col_px"], meta["beam_row_px"] = bx, by
-        meta.setdefault(
-            "notes",
-            [],
-        ).append(
-            "beam centre taken from BEAMXY/BEAM_CENTER_X,Y (displayed as col=X, row=Y;"
-            " dxtbx maps the mosflm frame as fast=BEAM_CENTER_Y)"
-        )
-    if _f("DISTANCE") is not None:
-        meta["distance_mm"] = _f("DISTANCE")
-    if "OFFSET1" in hdr or "OFFSET2" in hdr:
+
+    if hdr.get("OFFSET1") or hdr.get("OFFSET2"):
         meta["offset1"], meta["offset2"] = hdr.get("OFFSET1"), hdr.get("OFFSET2")
     return arr, meta
+
+
