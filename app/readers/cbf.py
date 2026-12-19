@@ -210,6 +210,28 @@ def _strip_comments(text: str) -> str:
     )
 
 
+def _split_row(line: str) -> list:
+    """Whitespace-split a CIF loop row, keeping quoted strings intact."""
+    toks, cur, quote = [], "", None
+    for ch in line:
+        if quote is not None:
+            cur += ch
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            cur += ch
+        elif ch.isspace():
+            if cur:
+                toks.append(cur)
+                cur = ""
+        else:
+            cur += ch
+    if cur:
+        toks.append(cur)
+    return toks
+
+
 def _cif_tokens(text: str):
     """Yield (key, value) simple items and (loop, fields, rows)."""
     lines = text.splitlines()
@@ -246,7 +268,7 @@ def _cif_tokens(text: str):
                     or s2.startswith("save_")
                 ):
                     break
-                toks = s2.split()
+                toks = _split_row(s2)
                 # octet strings / quoted values may span lines: keep reading
                 while len(toks) < len(fields) and i + 1 < n:
                     nxt = lines[i + 1].strip()
@@ -299,7 +321,20 @@ def _extract_scan_axes(text: str) -> dict:
 
 
 def _extract_meta(text: str) -> dict:
-    """Best-effort detector/experiment metadata from CBF text."""
+    """Best-effort detector/experiment metadata from CBF text.
+
+    Sources, in order of preference:
+
+    * the PILATUS-style ``#`` comment header (structured, human-written);
+    * CIF simple items and loops (``_cell.*``, ``_array_intensities.*``,
+      ``_array_structure.*``, ``_diffrn_source.*``, ``_diffrn_scan_axis``,
+      ``_diffrn_radiation_wavelength`` ...);
+    * case-insensitive generic patterns as a last resort.
+
+    String-valued items are kept as strings -- an earlier version pushed
+    them through ``float()`` and silently dropped them ("Gain_setting:
+    low gain" became None), which is why the readout looked sparse.
+    """
     meta: dict = {}
 
     def _f(pattern, group=1, cast=float):
@@ -310,6 +345,11 @@ def _extract_meta(text: str) -> dict:
             except ValueError:
                 return None
         return None
+
+    def _fs(pattern, group=1):
+        """String-valued search: keep whatever the header says (unquoted)."""
+        m = re.search(pattern, text)
+        return m.group(group).strip().strip("'\"") if m else None
 
     m = re.search(r"#\s*Detector:\s*(.+)", text)
     if m:
@@ -328,29 +368,101 @@ def _extract_meta(text: str) -> dict:
     if bx is not None and by is not None:
         meta["beam_col_px"], meta["beam_row_px"] = bx, by
     meta.setdefault("exposure_time", _f(r"#\s*Exposure_time\s+([0-9.eE+-]+)\s*s"))
+    meta.setdefault("exposure_period", _f(r"#\s*Exposure_period\s+([0-9.eE+-]+)\s*s"))
     meta.setdefault("two_theta_deg", _f(r"#\s*Detector_2theta\s+([0-9.eE+-]+)"))
     meta.setdefault("omega_deg", _f(r"#\s*Start_angle\s+([0-9.eE+-]+)"))
     meta.setdefault("scan_osc", _f(r"#\s*Angle_increment\s+([0-9.eE+-]+)"))
     meta.setdefault("phi_deg", _f(r"#\s*Phi\s+([-0-9.eE+-]+)"))
+    meta.setdefault("phi_increment", _f(r"#\s*Phi_increment\s+([-0-9.eE+-]+)"))
     meta.setdefault("chi_deg", _f(r"#\s*Chi\s+([-0-9.eE+-]+)"))
+    meta.setdefault("chi_increment", _f(r"#\s*Chi_increment\s+([-0-9.eE+-]+)"))
     meta.setdefault("kappa_deg", _f(r"#\s*Kappa\s+([-0-9.eE+-]+)"))
+    meta.setdefault("alpha_deg", _f(r"#\s*Alpha\s+([-0-9.eE+-]+)"))
     meta.setdefault("polarization", _f(r"#\s*Polarization\s+([0-9.eE+-]+)"))
-    meta.setdefault("gain_setting", _f(r"#\s*Gain_setting:\s*(.+)"))
+    meta.setdefault("gain_setting", _fs(r"#\s*Gain_setting:\s*(.+)"))
     meta.setdefault("threshold_energy_ev", _f(r"#\s*Threshold_setting:\s*([0-9.eE+-]+)"))
     meta.setdefault("count_cutoff", _f(r"#\s*Count_cutoff\s+([0-9.eE+-]+)"))
+    meta.setdefault("tau_s", _f(r"#\s*Tau\s*=\s*([0-9.eE+-]+)"))
+    meta.setdefault("filter_transmission", _f(r"#\s*Filter_transmission\s+([0-9.eE+-]+)"))
+    meta.setdefault("flux", _f(r"#\s*Flux\s+([0-9.eE+-]+)"))
+    meta.setdefault("n_excluded_pixels", _f(r"#\s*N_excluded_pixels\s*=\s*([0-9]+)"))
+    meta.setdefault("excluded_pixels", _fs(r"#\s*Excluded_pixels:\s*(.+)"))
+    meta.setdefault("flat_field", _fs(r"#\s*Flat_field:\s*(.+)"))
+    meta.setdefault("trim_file", _fs(r"#\s*Trim_file:\s*(.+)"))
+    meta.setdefault("image_path", _fs(r"#\s*Image_path:\s*(.+)"))
+    meta.setdefault("sensor_thickness_mm", _f(r"#\s*Silicon sensor, thickness\s+([0-9.eE+-]+)\s*m") and
+                    _f(r"#\s*Silicon sensor, thickness\s+([0-9.eE+-]+)\s*m") * 1000.0)
+    meta.setdefault("date", _fs(r"#\s*(20\d\d-\d\d-\d\dT[\d:.]+)"))
+    meta.setdefault("header_convention", _fs(r"_array_data\.header_convention\s+(\S+)"))
 
-    # structured CIF items (fill gaps)
-    for kind, key, val in _cif_tokens(_strip_comments(text)):
-        if kind != "item":
-            continue
-        k = key.lower()
+    # structured CIF items and loops (fill gaps, and add what comments lack)
+    cif_items: dict = {}
+    cif_loops: list = []
+    for kind, a, b in _cif_tokens(_strip_comments(text)):
+        if kind == "item":
+            cif_items[a.lower()] = a_val = b
+            k = a.lower()
+            try:
+                if k.endswith(".wavelength") and "wavelength" not in meta:
+                    meta["wavelength"] = float(b)
+                elif k == "_diffrn_measurement.sample_detector_distance" and "distance_mm" not in meta:
+                    meta["distance_mm"] = float(b)
+            except ValueError:
+                pass
+        else:
+            cif_loops.append((a, b))
+    meta["cif_items"] = cif_items
+    meta["cif_loops"] = cif_loops
+
+    def _cif(key):
+        v = cif_items.get(key)
+        if v is None:
+            return None
         try:
-            if k.endswith(".wavelength") and "wavelength" not in meta:
-                meta["wavelength"] = float(val)
-            elif k == "_diffrn_measurement.sample_detector_distance" and "distance_mm" not in meta:
-                meta["distance_mm"] = float(val)
+            return float(v)
         except ValueError:
-            pass
+            return v
+
+    cell = [_cif(f"_cell.length_{x}") for x in "abc"] + \
+           [_cif(f"_cell.angle_{x}") for x in ("alpha", "beta", "gamma")]
+    if all(v is not None for v in cell):
+        meta["cell"] = cell
+    # source/type live in a _diffrn_source loop in real files; a naive regex
+    # matches the loop's *field-name* lines, so walk the parsed loops instead
+    src = src_type = None
+    for fields, rows in cif_loops:
+        if "_diffrn_source.source" in fields and rows:
+            i = fields.index("_diffrn_source.source")
+            if len(rows[0]) > i:
+                src = rows[0][i].strip("'\"")
+            if "_diffrn_source.type" in fields:
+                j = fields.index("_diffrn_source.type")
+                if len(rows[0]) > j:
+                    src_type = rows[0][j].strip("'\"")
+            break
+    if src is None:
+        v = cif_items.get("_diffrn_source.source")
+        src = v.strip("'\"") if v else None
+    if src is not None:
+        meta["source"] = src
+    if src_type is not None:
+        meta["source_type"] = src_type
+    g = _cif("_array_intensities.gain")
+    if g is not None:
+        meta["gain_cif"] = g
+    ov = _cif("_array_intensities.overload")
+    if ov is not None:
+        meta["overload"] = ov
+    uv = _cif("_array_intensities.undefined_value")
+    if uv is not None:
+        meta["undefined_value"] = uv
+    comp = _cif("_array_structure.compression_type")
+    if comp is not None:
+        meta["compression_type"] = comp
+    enc = _cif("_array_structure.encoding_type")
+    if enc is not None:
+        meta["encoding_type"] = enc
+
     axes = _extract_scan_axes(text)
     if axes:
         meta["scan_axes"] = axes
@@ -514,12 +626,20 @@ def load_cbf(path, index: int = 0):
     if shape is not None and array.size == shape[0] * shape[1]:
         array = array.reshape(shape)
 
-    # header text = everything before the binary section
+    # header text = the CIF head only: stop at the binary section marker,
+    # a form feed, or the first very long token line (base64 octet-string
+    # blobs of _pdbx_binary files) so the readout never shows binary junk
     cut = len(text)
     for marker in ("--CIF-BINARY-FORMAT-SECTION--",):
         k = text.find(marker)
         if k >= 0:
             cut = min(cut, k)
+    ff = text.find("\x0c")
+    if ff >= 0:
+        cut = min(cut, ff)
+    m = re.search(r"(?m)^\S{400,}$", text)
+    if m:
+        cut = min(cut, m.start())
     header_text = text[:cut]
 
     meta = _extract_meta(header_text)

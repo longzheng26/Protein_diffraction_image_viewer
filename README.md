@@ -91,7 +91,17 @@ Not supported (deliberately): ADSC `.mib` multi-image blocks, compressed
 * **Checks tab** — per-file checks (Bruker MIN/MAX/NCOUNTS checksums,
   plausibility ranges, beam-on-panel) and the full maths suite.
 * **Raw Header tab** — the untouched header text (SFRM cards, SMV items,
-  CBF head, HDF5 outline).
+  CBF head, HDF5 outline); for CBF the text stops before any binary
+  section, form feed or base64 blob.
+* **CBF header readout** — the Detector tab additionally shows everything
+  the imgCIF header carries: gain setting, threshold (eV), count cutoff,
+  polarization, flux, filter transmission, tau, exposure period, sensor
+  thickness, excluded-pixel / flat-field / trim files, beamline source and
+  type, date, header convention, unit cell, `_array_intensities`
+  gain/overload/undefined and the array compression/encoding; the Angles
+  tab adds alpha and the phi/chi increments.  String-valued items are kept
+  as written (an earlier version pushed them through `float()` and silently
+  dropped them).
 
 Series navigation: open a folder, then click the list or use ←/→ (Home/End
 jumps). Multi-frame HDF5 stacks load the selected frame index.
@@ -128,7 +138,7 @@ All conventions follow the validated reference scripts:
 ### Verification
 
 `./run.sh --selftest` (or *Tools → Run full maths suite* in the GUI, or
-`python selftest.py`) runs 32 checks, including independent re-derivations:
+`python selftest.py`) runs 35 checks, including independent re-derivations:
 
 * `D·tan(2θ)` shift vs **numerical ray/plane intersection** with the tilted panel;
 * `D/cos(2θ)` vs `sqrt(D² + shift²)`;

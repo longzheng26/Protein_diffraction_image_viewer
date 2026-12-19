@@ -561,14 +561,31 @@ def _check_cbf(tmp: str):
     text = (
         "###CBF: VERSION 1.5, synthetic test\n"
         "# Detector: SYNTH 100K, S/N 0\n"
+        "# 2020-01-02T03:04:05.000\n"
         "# Pixel_size 100e-6 m x 100e-6 m\n"
         "# Wavelength 0.97960 A\n"
         "# Detector_distance 0.15000 m\n"
         "# Beam_xy (12.00, 13.00) pixels\n"
         "# Exposure_time 0.031000 s\n"
+        "# Exposure_period 0.032000 s\n"
+        "# Tau = 125.0e-09 s\n"
+        "# Gain_setting: low gain (vrf = -0.300)\n"
+        "# Threshold_setting: 9000 eV\n"
+        "# Filter_transmission 0.5000\n"
+        "# Polarization 0.990\n"
         "# Start_angle 5.0000 deg.\n"
         "# Angle_increment 0.5000 deg.\n"
+        "# Alpha 50.0000 deg.\n"
         "# Detector_2theta 0.0000 deg.\n"
+        "_cell.length_a 10.0\n"
+        "_cell.length_b 20.0\n"
+        "_cell.length_c 30.0\n"
+        "_cell.angle_alpha 90.0\n"
+        "_cell.angle_beta 90.0\n"
+        "_cell.angle_gamma 90.0\n"
+        "_array_intensities.gain 1.25\n"
+        "_array_intensities.overload 65535\n"
+        "_diffrn_source.source 'SYNCHROTRON test'\n"
         "_diffrn_radiation_wavelength.id\n"
         "_diffrn_radiation_wavelength.wavelength\n"
         "WAVELENGTH1 0.97960\n"
@@ -602,6 +619,49 @@ def _check_cbf(tmp: str):
            and _close(meta.get("omega_deg", 0), 5.0) and _close(meta.get("scan_osc", 0), 0.5))
     out.append(CheckResult("CBF metadata extraction (comments + CIF)", ok3,
                            str({k: meta.get(k) for k in ('wavelength','pixel_size_mm','distance_mm','beam_col_px','beam_row_px','exposure_time','omega_deg','scan_osc')})))
+
+    # string-valued and CIF-level items must survive (the old float() cast
+    # silently dropped them)
+    ok4 = (meta.get("gain_setting") == "low gain (vrf = -0.300)"
+           and _close(meta.get("tau_s", 0), 1.25e-7, rtol=1e-6)
+           and _close(meta.get("filter_transmission", 0), 0.5)
+           and _close(meta.get("alpha_deg", 0), 50.0)
+           and meta.get("date") == "2020-01-02T03:04:05.000"
+           and meta.get("source") == "SYNCHROTRON test"
+           and meta.get("gain_cif") == 1.25 and meta.get("overload") == 65535
+           and meta.get("cell") == [10.0, 20.0, 30.0, 90.0, 90.0, 90.0])
+    out.append(CheckResult("CBF string/CIF-level items kept (gain setting, tau, cell, source...)",
+                           ok4,
+                           str({k: meta.get(k) for k in ('gain_setting','tau_s','source','cell','date')})))
+
+    # header text must stop before binary content
+    ok5 = "X-Binary-Size" not in meta.get("header_text", "")
+    out.append(CheckResult("CBF header text excludes the binary section", ok5))
+
+    # _pdbx_binary style file (octet-string values, no MIME marker):
+    # image decodes and the readout is not flooded by base64 blobs
+    # NOTE: the loop tokenizer splits on whitespace, so this minimal file
+    # uses single-token fields; real multi-token loop values (dimension_types
+    # "COUNT DEXT") are a documented tokenizer limitation.
+    pdbx = (
+        "###CBF: VERSION 1.5, pdbx synthetic\n"
+        "loop_\n"
+        " _pdbx_binary.id\n"
+        " _pdbx_binary.byte_order\n"
+        " _pdbx_binary.data_type\n"
+        " _pdbx_binary.value\n"
+        " 1 LSB INT_16 u" + "\x01\x01" * 4 + "\n"
+        + "A" * 500 + "\n"
+    )
+    p2 = os.path.join(tmp, "synthetic_pdbx.cbf")
+    with open(p2, "wb") as fh:
+        fh.write(pdbx.encode("latin-1"))
+    arr2, meta2, _h2 = cbf.load_cbf(p2)
+    ok6 = (arr2.ravel().tolist() == [257] * 4
+           and meta2.get("binary_style") == "_pdbx_binary"
+           and "A" * 500 not in _h2)
+    out.append(CheckResult("CBF _pdbx_binary octet-string decode + clean header text",
+                           ok6, f"arr={arr2.ravel().tolist()}, style={meta2.get('binary_style')}"))
     return out
 
 

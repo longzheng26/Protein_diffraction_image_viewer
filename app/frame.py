@@ -29,6 +29,8 @@ def fmt(v, spec="", default="—") -> str:
     except TypeError:
         pass
     if isinstance(v, float):
+        if spec.endswith(("d", "i")):
+            return format(int(v), spec)
         return format(v, spec) if spec else f"{v:.6g}"
     return str(v)
 
@@ -186,6 +188,24 @@ class FrameMeta:
             ("Baseline / pedestal", "baseline", ".4g"),
             ("Full scale", "full_scale", ".4g"),
             ("Read noise (e-)", "readnoise_e", ".3f"),
+            ("Gain setting", "gain_setting", ""),
+            ("Threshold (eV)", "threshold_energy_ev", ".6g"),
+            ("Count cutoff", "count_cutoff", ".6g"),
+            ("Polarization", "polarization", ".4f"),
+            ("Flux", "flux", ".6g"),
+            ("Filter transmission", "filter_transmission", ".4f"),
+            ("Tau (s)", "tau_s", ".6g"),
+            ("Exposure period (s)", "exposure_period", ".6g"),
+            ("Sensor thickness (mm)", "sensor_thickness_mm", ".6g"),
+            ("N excluded pixels", "n_excluded_pixels", "d"),
+            ("Excluded / flat / trim", None, ""),
+            ("Source", "source", ""),
+            ("Source type", "source_type", ""),
+            ("Date", "date", ""),
+            ("Header convention", "header_convention", ""),
+            ("CIF gain / overload / undefined", None, ""),
+            ("Cell (a,b,c,alpha,beta,gamma)", "cell", ""),
+            ("Compression / encoding", None, ""),
             ("Beam centre, stored (col, row) px", None, ""),
             ("Frame number", "frame_number", "d"),
             ("Exposure time (s)", "exposure_time", ".4g"),
@@ -194,6 +214,20 @@ class FrameMeta:
                 rows.append((label, f"{fmt(self.nrows)} x {fmt(self.ncols)}"))
             elif label.startswith("Beam centre"):
                 rows.append((label, f"{fmt(self.beam_col, '.3f')}, {fmt(self.beam_row, '.3f')}"))
+            elif label == "Cell (a,b,c,alpha,beta,gamma)":
+                cell = self._g("cell")
+                rows.append((label, ", ".join(f"{v:.6g}" for v in cell) if cell else "—"))
+            elif key is None:
+                groups = {
+                    "Excluded / flat / trim": (("n_excluded_pixels", "d"), ("excluded_pixels", ""),
+                                               ("flat_field", ""), ("trim_file", "")),
+                    "CIF gain / overload / undefined": (("gain_cif", ".4g"), ("overload", ".6g"),
+                                                        ("undefined_value", ".6g")),
+                    "Compression / encoding": (("compression_type", ""), ("encoding_type", "")),
+                }
+                parts = [fmt(self._g(k), s) for k, s in groups.get(label, ())]
+                parts = [p for p in parts if p != "—"]
+                rows.append((label, " / ".join(parts) if parts else "—"))
             else:
                 rows.append((label, fmt(self._g(key), spec)))
         if self.data is not None:
@@ -216,6 +250,9 @@ class FrameMeta:
             ("Phi (deg)", fmt(self.phi, ".4f")),
             ("Chi (deg)", fmt(self.chi, ".4f")),
             ("Kappa (deg)", fmt(self._g("kappa_deg"), ".4f")),
+            ("Alpha (deg)", fmt(self._g("alpha_deg"), ".4f")),
+            ("Phi increment (deg)", fmt(self._g("phi_increment"), ".4f")),
+            ("Chi increment (deg)", fmt(self._g("chi_increment"), ".4f")),
             ("Scan start (deg)", fmt(self.scan_start, ".4f")),
             ("Oscillation / step (deg)", fmt(self.scan_osc, ".4f")),
             ("Scan range (deg)", fmt(self._g("scan_range"), ".4f")),
