@@ -486,8 +486,8 @@ def _check_adsc(tmp: str):
                 and _close(meta_e["two_theta_deg"], -0.009)
                 and _close(meta_e["exposure_time"], 30.0)
                 and meta_e["scan_axis"] == "phi"
-                and _close(meta_e["beam_col_px"], 94.70)
-                and _close(meta_e["beam_row_px"], 99.30))
+                and _close(meta_e["beam_col_px"], 94.70 / 0.0816)
+                and _close(meta_e["beam_row_px"], 99.30 / 0.0816))
         out.append(CheckResult(
             f"ADSC brace SMV {endian}: pixels + TWOTHETA/TIME/AXIS/beam aliases",
             ok_e and ok_m, f"pixels_ok={ok_e} meta_ok={ok_m}"))
@@ -511,6 +511,29 @@ def _check_adsc(tmp: str):
     arr_s, meta_s = adsc.load_adsc_smv(p)
     out.append(CheckResult("ADSC TYPE=signed_short decodes as i2",
                            np.array_equal(arr_s, img)))
+
+    # beam centre: mm -> px (X slow / Y fast), and the TimePix pixel exception
+    it = dict(base_items)
+    it["BEAMLINE"] = "ALS831"
+    it["BYTE_ORDER"] = "little_endian"
+    p = os.path.join(tmp, "synthetic_mmbeam.img")
+    with open(p, "wb") as fh:
+        fh.write(_brace_header(it, 512))
+        fh.write(np.ascontiguousarray(img.astype("<u2")).tobytes())
+    _, meta_m = adsc.load_adsc_smv(p)
+    ok_mm = (_close(meta_m["beam_col_px"], 94.70 / 0.0816)
+             and _close(meta_m["beam_row_px"], 99.30 / 0.0816))
+    it["BEAMLINE"] = "TimePix_SU"
+    p2 = os.path.join(tmp, "synthetic_timepix.img")
+    with open(p2, "wb") as fh:
+        fh.write(_brace_header(it, 512))
+        fh.write(np.ascontiguousarray(img.astype("<u2")).tobytes())
+    _, meta_t = adsc.load_adsc_smv(p2)
+    ok_tp = (_close(meta_t["beam_col_px"], 99.30)
+             and _close(meta_t["beam_row_px"], 94.70))
+    out.append(CheckResult(
+        "ADSC beam centre: mm->px (X slow / Y fast) + TimePix pixel exception",
+        ok_mm and ok_tp, f"mm_ok={ok_mm} timepix_ok={ok_tp}"))
     return out
 
 

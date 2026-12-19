@@ -235,20 +235,47 @@ def load_adsc_smv(path, index: int = 0):
         detector_sn=hdr.get("DETECTOR_SN"),
     )
 
-    # beam centre: BEAMXY "X=.., Y=.." first, else the Mosflm-frame pair
-    # (dxtbx: fast/col = BEAM_CENTER_Y, slow/row = BEAM_CENTER_X)
+    px = meta.get("pixel_size_mm")
+
+    # --- beam centre ------------------------------------------------------
+    # ADSC convention (CCP4 wiki + OpenReadout provenance, checked against a
+    # real Quantum file and dxtbx): BEAM_CENTER_X/Y are in MILLIMETRES, with
+    # X along the slow axis and Y along the fast axis, so
+    #     col_px = BEAM_CENTER_Y / PIXEL_SIZE ,  row_px = BEAM_CENTER_X / PIXEL_SIZE
+    # dxtbx passes them straight into DetectorFactory.simple() because that
+    # API wants millimetres on the panel - which is exactly why they are mm.
+    # Exceptions: BEAMLINE=TimePix(_SU) files store pixels as-is; some ESRF
+    # files are in pixels too (undetectable - see the note).
     bx = by = None
     m = re.search(r"X\s*=\s*([-0-9.eE+]+)\s*,?\s*Y\s*=\s*([-0-9.eE+]+)",
                   hdr.get("BEAMXY", ""))
     if m:
         bx, by = float(m.group(1)), float(m.group(2))
-        meta["notes"].append("beam from BEAMXY shown as col=X, row=Y")
-    elif hdr.get("BEAM_CENTER_X") is not None and hdr.get("BEAM_CENTER_Y") is not None:
-        bx, by = _f("BEAM_CENTER_Y"), _f("BEAM_CENTER_X")
         meta["notes"].append(
-            "beam from BEAM_CENTER_X/Y via the dxtbx Mosflm mapping "
-            "(col = BEAM_CENTER_Y, row = BEAM_CENTER_X)"
+            "beam from BEAMXY taken as stored pixels (col=X, row=Y); "
+            "units are undocumented for this key"
         )
+    elif hdr.get("BEAM_CENTER_X") is not None and hdr.get("BEAM_CENTER_Y") is not None:
+        cxv, cyv = _f("BEAM_CENTER_X"), _f("BEAM_CENTER_Y")
+        beamline = str(hdr.get("BEAMLINE", "")).lower()
+        if "timepix" in beamline:
+            bx, by = cxv, cyv
+            meta["notes"].append(
+                "BEAMLINE=TimePix: BEAM_CENTER_X/Y are pixels as stored "
+                "(col=X, row=Y)"
+            )
+        elif px:
+            bx, by = cyv / px, cxv / px
+            meta["notes"].append(
+                f"BEAM_CENTER_X/Y in mm ({cxv}, {cyv}), X slow / Y fast: "
+                f"col = Y/{px:g} = {bx:.2f} px, row = X/{px:g} = {by:.2f} px"
+            )
+        else:
+            bx, by = cxv, cyv
+            meta["notes"].append(
+                "BEAM_CENTER_* present but no PIXEL_SIZE: units unresolved, "
+                "taken as stored"
+            )
     if bx is not None:
         meta["beam_col_px"], meta["beam_row_px"] = bx, by
 
