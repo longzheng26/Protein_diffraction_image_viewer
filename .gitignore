@@ -1,0 +1,15 @@
+# --- local environment / build artefacts ---------------------------------
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# --- regenerable demo data (recreate with: ./run.sh --demo examples/demo_data)
+examples/demo_data/
+
+# --- OS / editor junk ------------------------------------------------------
+.DS_Store
+Thumbs.db
+*.swp
+*~

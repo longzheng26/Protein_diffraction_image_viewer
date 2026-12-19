@@ -1,0 +1,8 @@
+# Runtime dependencies of the Crystal Image Viewer.
+# Everything is installed into the .venv folder INSIDE this directory by
+# run.sh / run.bat, so the whole app stays self-contained in one folder.
+numpy>=1.24
+matplotlib>=3.7
+h5py>=3.8          # HDF5 detectors (Eiger, Pilatus-in-h5, ADSC, NXmx)
+tifffile>=2023.7   # 16/32-bit scientific TIFF
+Pillow>=9.0        # PNG / JPEG / generic raster
