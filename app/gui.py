@@ -353,6 +353,11 @@ class ViewerApp:
             self.meta, self.data = load_image(path)
         except Exception as exc:  # noqa: BLE001
             self.data, self.meta = None, None
+            # do not leave the previous file's tables on screen
+            for tab in (self.tab_detector, self.tab_angles, self.tab_geometry):
+                self._fill_table(tab, [("Error", str(exc))])
+            self.tab_header.delete("1.0", "end")
+            self.refresh_display()
             self.status.set(f"ERROR loading {path}: {exc}")
             return
         self._sync_list()
@@ -465,8 +470,13 @@ class ViewerApp:
             val = self.data[r0, c0]
         except IndexError:
             return
+        if isinstance(val, np.ndarray):
+            # RGB/RGBA: show the channels instead of crashing on the format
+            val_txt = "[" + ", ".join(f"{v:.6g}" for v in np.ravel(val)[:4]) + "]"
+        else:
+            val_txt = f"{val:.6g}"
         m = self.meta
-        parts = [f"col {c0}  row {r0}  value {val:.6g}"]
+        parts = [f"col {c0}  row {r0}  value {val_txt}"]
         if m.pixel_size_mm and m.beam_col is not None:
             sw = m.swing()
             if sw is not None:
